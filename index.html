@@ -36,14 +36,15 @@
      这一页原来是真实应用壳，所以教师端落到新站的 app.html（index.html 是设计稿登录页）。 */
   var OLD = '/my-workbench/';
   var NEW = '/mywork-master/';
+  var TARGET_ORIGIN = 'https://githubalong.github.io';
   var at = location.pathname.indexOf(OLD);
   var link = document.getElementById('go');
+  var target = (at < 0 ? TARGET_ORIGIN + NEW : location.origin + NEW) + 'app.html' + location.search + location.hash;
   if (at < 0) {
     document.getElementById('title').textContent = '这里已经是正式地址';
-    link.href = './';
+    link.href = target;
     return;
   }
-  var target = location.origin + NEW + 'app.html' + location.search + location.hash;
   link.href = target;
   location.replace(target);
 }());
