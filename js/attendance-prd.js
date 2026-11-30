@@ -15,7 +15,7 @@ import {
 
 const TABS = [
   ['roster','花名册'],['seat','坐班表'],['class','上课表'],
-  ['research','教研表'],['leave','请假表'],['summary','汇总统计表'],
+  ['research','教研表'],['leave','请假表'],['summary','汇总表'],
 ];
 const ATTENDANCE_STATE_KEYS = ['sit','class','listen','research'];
 const WORKSHEET_KEYS = {
@@ -800,7 +800,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     /* 导出固定是「该年级全部在岗人员」，不再按搜索/学科筛选，也不提供复制名单。 */
     const list=teachers.slice();
     const exportType = currentExportType();
-    const typeLabel = ({roster:'花名册',seat:'坐班表',class:'上课表',research:'教研表',leave:'请假总表',summary:'汇总统计表'})[exportType];
+    const typeLabel = ({roster:'花名册',seat:'坐班表',class:'上课表',research:'教研表',leave:'请假总表',summary:'汇总表'})[exportType];
     const periodText = period===0?'全天':'第'+period+'节';
     const fileBase=(grade||'教师')+typeLabel+'-'+date+'-'+periodText;
     const watermarkBox=root.querySelector('#aprd-export-watermark');
