@@ -3737,11 +3737,16 @@ async function showStats(id) {
     if (r.data?.[key] === '1') bySubject[sj].done++;
     else { bySubject[sj].off++; bySubject[sj].names.push(r.teacher); }
   }
+  const compactNames = (names) => {
+    const visible = names.slice(0, 9).map((name) => esc(name));
+    if (names.length > 9) visible.push('+' + (names.length - 9) + '人');
+    return visible.join('、');
+  };
   const rowsHtml = Object.entries(bySubject).sort((a, b) => subjectRank(a[0]) - subjectRank(b[0])).map(([sj, v]) => `
     <tr><td class="bold">${esc(sj)}</td><td>${v.total}</td><td>${v.done}</td>
     <td ${v.off ? 'style="color:var(--red);font-weight:700"' : ''}>${v.off}</td>
     <td>${v.total ? Math.round(v.done / v.total * 100) : 0}%</td>
-    <td class="tiny">${esc(v.names.join('、'))}</td></tr>`).join('');
+    <td class="tiny">${compactNames(v.names)}</td></tr>`).join('');
   const body = el(`<div style="overflow:auto;padding:0 16px 8px">
     <div class="small muted" style="margin-bottom:10px">${esc(t.name)}　按学科汇总「${esc(cols[0]?.label || '签到')}」情况</div>
     <div class="table-wrap"><table class="tbl" style="min-width:0">
