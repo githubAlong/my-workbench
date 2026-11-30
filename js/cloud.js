@@ -27,6 +27,32 @@ const ENV_PROFILE = resolveEnvironmentProfile(globalThis.location);
 const CFG_KEY = 'wb_supa_cfg';    // { url, anon }
 const TOK_KEY = 'wb_supa_tok';    // { access_token, refresh_token, expires_at, email, uid }
 export const SESSION_STORAGE_KEY = TOK_KEY;
+const EXPENDABLE_KEYS = [
+  'wb_weather',
+  'wb_backup_before_import',
+  'wb_supa_signup_state',
+  'wb_home_layout_draft',
+];
+let memTok = null;
+export function reclaimStorageSpace() {
+  try {
+    for (const key of EXPENDABLE_KEYS) localStorage.removeItem(key);
+    for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+      const key = localStorage.key(i);
+      if (key && (key.includes('weather') || key.includes('backup_before'))) {
+        localStorage.removeItem(key);
+      }
+    }
+    const rawOld = localStorage.getItem('wb_static_db_v1');
+    if (rawOld && rawOld.length > 200 * 1024) {
+      const parsed = JSON.parse(rawOld);
+      if (parsed?.meta?.seedFiles) {
+        delete parsed.meta.seedFiles;
+        localStorage.setItem('wb_static_db_v1', JSON.stringify(parsed));
+      }
+    }
+  } catch { }
+}
 
 /* ---------------------------------------------------------------------------
    云端配置也应该「开箱即用」
@@ -71,22 +97,57 @@ export function cfg() {
 
 export function saveCfg(url, anon) {
   const trusted = trustedSupabaseConfig(url, anon);
-  if (!trusted) throw new Error('只能连接当前正式 Supabase 项目');
-  localStorage.setItem(CFG_KEY, JSON.stringify(trusted));
+  if (!trusted) throw new Error('\u53ea\u80fd\u8fde\u63a5\u5f53\u524d\u6b63\u5f0f Supabase \u9879\u76ee');
+  const raw = JSON.stringify(trusted);
+  try {
+    localStorage.setItem(CFG_KEY, raw);
+  } catch {
+    reclaimStorageSpace();
+    try { localStorage.setItem(CFG_KEY, raw); } catch { }
+  }
   return trusted;
 }
 export function clearCfg() {
-  localStorage.removeItem(CFG_KEY);
-  localStorage.removeItem(TOK_KEY);
+  memTok = null;
+  try { localStorage.removeItem(CFG_KEY); } catch { }
+  try { localStorage.removeItem(TOK_KEY); } catch { }
+  try { sessionStorage.removeItem(TOK_KEY); } catch { }
 }
-
 function tok() {
-  try { return JSON.parse(localStorage.getItem(TOK_KEY) || 'null'); } catch { return null; }
+  if (memTok && memTok.access_token) return memTok;
+  try {
+    const lsTok = JSON.parse(localStorage.getItem(TOK_KEY) || 'null');
+    if (lsTok?.access_token) { memTok = lsTok; return lsTok; }
+  } catch { }
+  try {
+    const ssTok = JSON.parse(sessionStorage.getItem(TOK_KEY) || 'null');
+    if (ssTok?.access_token) { memTok = ssTok; return ssTok; }
+  } catch { }
+  return null;
 }
 function setTok(t) {
-  if (t) localStorage.setItem(TOK_KEY, JSON.stringify(t));
-  else localStorage.removeItem(TOK_KEY);
+  memTok = t || null;
+  if (!t) {
+    try { localStorage.removeItem(TOK_KEY); } catch { }
+    try { sessionStorage.removeItem(TOK_KEY); } catch { }
+    return;
+  }
+  const raw = JSON.stringify(t);
+  try {
+    localStorage.setItem(TOK_KEY, raw);
+    try { sessionStorage.removeItem(TOK_KEY); } catch { }
+    return;
+  } catch {
+    reclaimStorageSpace();
+    try {
+      localStorage.setItem(TOK_KEY, raw);
+      try { sessionStorage.removeItem(TOK_KEY); } catch { }
+      return;
+    } catch { }
+  }
+  try { sessionStorage.setItem(TOK_KEY, raw); } catch { }
 }
+
 function notifySignedOut() {
   try { window.dispatchEvent(new Event('wb:signout')); } catch { }
 }
