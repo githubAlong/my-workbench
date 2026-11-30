@@ -70,10 +70,10 @@ async function chooseResearchAttendees(members, selected = members){
 
 
 export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {}) {
-  let grades = (await api.get('/grades').catch(() => ({grades:[]}))).grades || [];
-  let grade = grades.includes(initialGrade) ? initialGrade : (grades[0] || initialGrade || '');
-  /* 用户 11-15 需求：进入考勤默认当天、全天（00:00-23:59），并优先打开坐班表 */
-  let date = TODAY(), period = 0, tab = 'seat', search = '', subject = '';
+  let grades = [], grade = initialGrade;
+  let date = TODAY(), period = 0, tab = 'roster', search = '', subject = '', department = '';
+  let allGrades = !initialGrade;
+  let rosterTeachers = [];
   let isComposingSearch = false;
   let teachers = [], allTeachers = [], tables = [], details = {}, leaveRecords = [], prefs = {};
   let timetableSettings = {}, timetableCourses = [], timetablePeriods = [], periodTimeEdits = {};
@@ -134,15 +134,17 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
   const load = async () => {
     if (busy) return; busy = true;
     try {
-      const [g, roster, list, me, courses, periods] = await Promise.all([
-        api.get('/grades'), api.get('/teachers',{grade,active:'all'}),
-        api.get('/attendance',{grade,sheet_date:date}), api.get('/me').catch(()=>({user:{settings:{}},settings:{}})),
+      const [g, roster, me, courses, periods] = await Promise.all([
+        api.get('/grades'), api.get('/teachers',{active:'all'}),
+        api.get('/me').catch(()=>({user:{settings:{}},settings:{}})),
         api.get('/courses').catch(()=>[]), api.get('/periods').catch(()=>[]),
       ]);
-      grades = g.grades || grades;
-      allTeachers = roster.list || [];
+      rosterTeachers = roster.list || [];
+      grades = [...new Set([...(g.grades || []),...rosterTeachers.map(teacher=>teacher.grade).filter(Boolean)])];
+      if(!grades.includes(grade)){grade=grades[0] || '';allGrades=true;}
+      allTeachers = rosterTeachers.filter(teacher=>teacher.grade===grade);
       teachers = allTeachers.filter(t => Number(t.active ?? 1) === 1);
-      tables = list || [];
+      tables = grade ? await api.get('/attendance',{grade,sheet_date:date}) || [] : [];
       const userSettings = objectValue(me.user?.settings ?? me.settings);
       timetableSettings = objectValue(userSettings.timetable);
       timetableCourses = Array.isArray(courses) ? courses : [];
@@ -318,11 +320,23 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     await saveRows(type,t,rows);
     toast(message,'ok'); await load();
   });
+  const deptOf = t => prefs.teacherMeta?.[String(t.id)]?.department || t.department || '高中部';
+  const employmentOf = t => Number(t.active ?? 1) !== 1 ? '离职'
+    : prefs.teacherMeta?.[String(t.id)]?.employmentStatus === '休假' ? '休假' : '在职';
+  const rosterScope = () => allGrades ? rosterTeachers : allTeachers;
+  const matchesDepartment = t => !department || deptOf(t) === department;
   const matchesTeacherFilter = t =>
-    (!search || (t.name+' '+t.subject).toLowerCase().includes(search.toLowerCase()))
+    matchesDepartment(t)
+    && (!search || [t.name,t.subject,deptOf(t)].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
     && (!subject || (t.subject || '未填学科') === subject);
   const visibleTeachers = () => teachers.filter(matchesTeacherFilter);
-  const deptOf = (t) => prefs.teacherMeta?.[String(t.id)]?.department || '高中部';
+  const matchesLeave = record => {
+    const name = record.name || record.teacher;
+    const teacher = allTeachers.find(t=>t.name===name && (!record.subject || t.subject===record.subject));
+    return teacher ? matchesTeacherFilter(teacher) : !department
+      && (!subject || record.subject===subject)
+      && (!search || [name,record.subject].join(' ').toLowerCase().includes(search.trim().toLowerCase()));
+  };
   const noteOf = (t) => prefs.teacherMeta?.[String(t.id)]?.remark || '';
   const setTeacherMeta = async (t, patch) => {
     const teacherMeta = {...(prefs.teacherMeta || {}),[String(t.id)]:{...(prefs.teacherMeta?.[String(t.id)] || {}),...patch}};
@@ -583,24 +597,26 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
   const subjectCatalog = () => Array.isArray(prefs.subjectsByGrade?.[grade]) ? prefs.subjectsByGrade[grade] : [];
   const teacherSubjects = () => [...new Set([...subjectCatalog(),...teachers.map(item=>String(item.subject||'').trim()).filter(Boolean)])]
     .sort((a,b)=>a.localeCompare(b,'zh-CN'));
-  /* 每个学科有多少位教师：科目下拉里直接带上人数，选之前就知道要记多少人。 */
-  const subjectTeacherCounts = () => {
-    const map=new Map();
-    teachers.forEach(t=>{const key=String(t.subject||'').trim()||'未填学科';map.set(key,(map.get(key)||0)+1);});
-    return map;
-  };
-  const teacherFiltersHtml = () => {
-    const counts=subjectTeacherCounts();
-    const subjects=[...new Set([...teacherSubjects(),...(shownResult(tab)?.rows||[]).map(({teacher})=>teacher.subject).filter(Boolean)])];
-    return '<label class="aprd-search">'+icon('search',14)
-      +'<input type="search" id="aprd-search" placeholder="搜索教师姓名" value="'+esc(search)+'"></label>'
-      +'<select id="aprd-subject"><option value="">全部学科（'+teachers.length+'）</option>'
-      +subjects.map(item=>'<option value="'+esc(item)+'" '+(subject===item?'selected':'')+'>'+esc(item)+(counts.has(item)?'（'+counts.get(item)+'）':'')+'</option>').join('')
-      +'</select><i class="aprd-divider" aria-hidden="true"></i>';
+  const subjectFilterHtml = () => {
+    const scope = (tab==='roster' ? rosterScope() : teachers).filter(matchesDepartment);
+    const counts = new Map();
+    scope.forEach(item=>{const name=item.subject || '未填学科';counts.set(name,(counts.get(name)||0)+1);});
+    const subjects = [...new Set([
+      ...counts.keys(), ...subjectCatalog(),
+      ...(shownResult(tab)?.rows||[]).map(({teacher})=>teacher.subject), subject,
+    ].filter(Boolean))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+    const countLabel = count => tab==='roster' || count===undefined ? '' : '（'+count+'）';
+    return '<label>学科 <select id="aprd-subject"><option value="">全部学科'+countLabel(scope.length)+'</option>'
+      +subjects.map(item=>'<option value="'+esc(item)+'" '+(subject===item?'selected':'')+'>'+esc(item)+countLabel(counts.get(item))+'</option>').join('')
+      +'</select></label>';
   };
   const teacherAddCardHtml = () => {
     if(!showAddTeacher)return '';
     const subjects=teacherSubjects();
+    const gradeOptions = tab==='roster' ? grades : grades.filter(item=>item===grade);
+    const gradeField = gradeOptions.length
+      ? '<select name="grade" required>'+gradeOptions.map(item=>'<option value="'+esc(item)+'"'+(item===grade?' selected':'')+'>'+esc(item)+'</option>').join('')+'</select>'
+      : '<input name="grade" type="text" maxlength="12" required>';
     return '<section class="aprd-roster-add-card" aria-label="新增教师">'
       +'<div class="aprd-roster-add-head"><div><h3>新增教师</h3><p>在当前年级新增人员，花名册及已生成的工作表将同步显示</p></div>'
       +'<span>当前年级：'+esc(grade)+'</span></div>'
@@ -610,8 +626,8 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       +'<label>学科 <em>*</em><select name="subject" required><option value="">请选择学科</option>'
       +(subjects.length?subjects:ROSTER_SUBJECTS).map(item=>'<option value="'+esc(item)+'">'+esc(item)+'</option>').join('')
       +'</select></label>'
-      +'<label>归属年级 <em>*</em><input name="grade" type="text" value="'+esc(grade)+'" readonly title="新增教师归入当前所选年级，如需更换请先切换顶部年级"></label>'
-      +'<label>归属部门<input name="department" type="text" value="高中部" placeholder="请输入归属部门"></label>'
+       +'<label>归属年级 <em>*</em>'+gradeField+'</label>'
+      +'<label>归属部门<input name="department" type="text" value="'+esc(department||'高中部')+'" placeholder="请输入归属部门"></label>'
       +'<div class="aprd-roster-add-actions"><button type="button" data-roster-add-cancel>取消</button><button type="submit" class="primary">保存教师</button></div>'
       +'</form></section>';
   };
@@ -797,12 +813,12 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     });
   };
   const exportRoster = (format) => {
-    /* 导出固定是「该年级全部在岗人员」，不再按搜索/学科筛选，也不提供复制名单。 */
-    const list=teachers.slice();
+    /* 导出包含当前范围的完整名单。搜索和学科筛选仅影响页面浏览。 */
     const exportType = currentExportType();
+    const list = exportType==='roster' ? rosterScope().filter(matchesDepartment) : teachers.slice();
     const typeLabel = ({roster:'花名册',seat:'坐班表',class:'上课表',research:'教研表',leave:'请假总表',summary:'汇总表'})[exportType];
     const periodText = period===0?'全天':'第'+period+'节';
-    const fileBase=(grade||'教师')+typeLabel+'-'+date+'-'+periodText;
+    const fileBase=((exportType==='roster' && allGrades ? '全部年级' : grade)||'教师')+typeLabel+'-'+date+'-'+periodText;
     const watermarkBox=root.querySelector('#aprd-export-watermark');
     const watermarkInput=root.querySelector('#aprd-export-watermark-text');
     watermarkOn=!!watermarkBox?.checked;
@@ -812,7 +828,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     const workspace=Boolean(WORKSHEET_KEYS[exportType]) && !(exportType==='leave' && showLeaveRecords);
     const worksheetEntries=workspace ? attendanceEntries(exportType,{result,filtered:false}) : null;
     const grid=buildAttendanceExportGrid({
-      type: exportType, grade, date, period, teachers: list,
+      type: exportType, grade: exportType==='roster' && allGrades ? '' : grade, date, period, teachers: list,
       seatRows: tab === 'seat' ? getDraftRows('seat') : details.seat?.rows || [],
       classRows: tab === 'class' ? getDraftRows('class') : details.class?.rows || [],
       researchRows: tab === 'research' ? getDraftRows('research') : details.research?.rows || [],
@@ -878,6 +894,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     const menu=root.querySelector('[data-roster-export-menu]');if(menu)menu.hidden=true;
   };
   const openRosterImport = () => {
+    if(!grade){toast('请先新建或选择归属年级','warn');return;}
     const dialog=document.createElement('div');dialog.className='attendance-prd aprd-dialog aprd-roster-dialog';
     dialog.innerHTML='<section class="aprd-roster-import">'
       +'<header><div class="aprd-import-head"><span class="aprd-import-badge">批量导入</span>'
@@ -1133,6 +1150,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
   };
 
   const openSubjectManager = () => {
+    if(!grade){toast('请先新建或选择归属年级','warn');return;}
     const selectedGrade=grade;
     const dialog=document.createElement('div');
     dialog.className='aprd-dialog';
@@ -1354,9 +1372,9 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     await persistAndReload('seat',t.rows);
   };
   /* 六张表共用同一个批量导出面板，避免各页签样式、水印状态不一致。 */
-  const exportMenuHtml = (count) => '<div class="aprd-export-wrap"><button type="button" class="aprd-op aprd-export-toggle" data-roster-export-toggle>批量导出<i class="aprd-caret" aria-hidden="true"></i></button>'
+  const exportMenuHtml = (count) => '<div class="aprd-export-wrap"><button type="button" class="aprd-op aprd-export-toggle" data-roster-export-toggle>导出<i class="aprd-caret" aria-hidden="true"></i></button>'
     + '<div class="aprd-export-menu aprd-export-sheet" data-roster-export-menu hidden>'
-    + '<div class="aprd-export-sheet-head"><b>导出当前工作表</b><span>' + esc(grade || '全部年级') + ' · 共 ' + count + ' 人</span></div>'
+    + '<div class="aprd-export-sheet-head"><b>导出当前工作表</b><span>' + esc(tab==='roster' && allGrades ? '全部年级' : grade || '全部年级') + ' · 共 ' + count + ' 人</span></div>'
     + '<div class="aprd-export-formats">'
     + '<button type="button" data-roster-export="xlsx"><i class="aprd-export-ico xlsx">X</i><span><b>Excel 表格</b><small>.xlsx 可编辑</small></span></button>'
     + '<button type="button" data-roster-export="csv"><i class="aprd-export-ico csv">C</i><span><b>CSV 文件</b><small>.csv 通用格式</small></span></button>'
@@ -1452,9 +1470,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       +'<div class="aprd-export-menu aprd-generate-menu" data-generate-menu hidden>'
       +Object.keys(GENERATE_LABELS).map(t=>'<button type="button" data-generate-type="'+t+'" class="'+(generateType===t?'on':'')+'">生成'+GENERATE_LABELS[t]+'</button>').join('')
       +'</div></div>';
-    return (isWorksheet ? '<button type="button" class="primary" data-generate>确认生成</button>'
-      +'<button type="button" class="aprd-op aprd-voice" data-workspace-voice>'+icon('speak',15)+'语音登记</button>' : '')
-      +'<button type="button" class="aprd-op" data-subject-manage>学科管理</button>'
+    return '<button type="button" class="aprd-op" data-subject-manage>学科管理</button>'
       +(isWorksheet ? '<button type="button" class="aprd-op" data-workspace-edit>编辑</button>'+generateMenu : '')
       +(isWorksheet && resultFor(type) ? '<button type="button" class="aprd-op" data-workspace-mode>'+(result?'返回登记':'查看确认结果')+'</button>' : '')
       +(type==='leave' ? '<button type="button" class="aprd-op" data-leave-records>'+(showLeaveRecords?'返回工作表':'请假明细')+'</button>' : '');
@@ -1463,11 +1479,10 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     const isRoster=type==='roster';
     const result=isRoster ? null : shownResult(type);
     const editable=!isRoster && !result;
-    const entries=isRoster ? visibleTeachers().map(teacher=>({teacher})) : attendanceEntries(type,{result});
+    const entries=isRoster ? rosterScope().filter(matchesTeacherFilter).map(teacher=>({teacher})) : attendanceEntries(type,{result});
     const activeStateKeys=isRoster ? [] : reportKeys(type,result);
-    /* 花名册只维护教师名单：考勤状态不展示，但保留一列可直接填写的备注（用户 11-15 要求）。 */
     const columns = type === 'roster'
-      ? ['序号','归属部门','归属年级','姓名','学科','备注','操作']
+      ? ['序号','归属部门','归属年级','姓名','学科','在职状态','备注','操作']
       : ['序号','归属部门','归属年级','姓名','学科',...activeStateKeys.map(key=>result&&type==='class'&&key==='listen'?'听课人':GRID_STATE_LABELS[key]),'备注','操作'];
     const actionsOf = teacher => !isRoster
       ? '<div class="aprd-actions"><button type="button" class="aprd-op" data-edit-work-record="'+esc(teacher.id)+'">编辑</button>'
@@ -1476,9 +1491,11 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       +'<button type="button" class="aprd-op danger" data-disable="'+esc(teacher.id)+'">删除</button></div>';
     const rows = entries.map(({teacher,state},index) => {
       if (type === 'roster') {
-        return '<tr><td>'+(index+1)+'</td><td>'+esc(teacher.department||deptOf(teacher))+'</td><td>'+esc(teacher.grade||grade)+'</td>'
+        const employment=employmentOf(teacher);
+        return '<tr><td>'+(index+1)+'</td><td>'+esc(deptOf(teacher))+'</td><td>'+esc(teacher.grade||grade)+'</td>'
           +'<td><b>'+esc(teacher.name)+'</b></td><td>'+esc(teacher.subject||'')+'</td>'
-          +'<td><input type="text" class="aprd-note-input" data-roster-note="'+esc(teacher.id)+'" value="'+escAttr(noteOf(teacher))+'" placeholder="备注" aria-label="'+escAttr(teacher.name+' 备注')+'"></td>'
+          +'<td><span class="aprd-employment" data-employment="'+employment+'">'+employment+'</span></td>'
+          +'<td><input type="text" class="aprd-note-input" data-roster-note="'+esc(teacher.id)+'" value="'+escAttr(noteOf(teacher))+'" aria-label="'+escAttr(teacher.name+' 备注')+'"></td>'
           +'<td>'+actionsOf(teacher)+'</td></tr>';
       }
       const shown = state;
@@ -1513,9 +1530,6 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
         +stateCells+'<td>'+remark+'</td>'
         +'<td>'+actionsOf(teacher)+'</td></tr>';
     }).join('');
-    const tools = '<button class="primary aprd-add-btn" data-add>'+(showAddTeacher?'收起表单':'＋ 新增教师')+'</button>'
-      +'<button type="button" class="aprd-op" data-roster-import>批量导入</button>'
-      +exportMenuHtml(entries.length)+workspaceTools(type,result);
     const currentStates = entries.map(({state})=>state);
     /* 列表和计数共用同一份筛选结果。 */
     const kpiOf = {
@@ -1536,43 +1550,65 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       ? '<div class="aprd-kpis aprd-grid-summary">'+summaryItems.map(([label,value])=>
         '<div class="aprd-kpi'+(label==='请假教师'?' leave':'')+'"><b>'+value+'</b><span>'+label+'</span></div>').join('')+'</div>'
       : '';
-    return '<div class="aprd-toolbar"><div class="aprd-toolbar-main">'+teacherFiltersHtml()+tools+'</div>'
-      +'<span class="aprd-filter-count">当前筛：'+esc(subject||'全部学科')+' · '+entries.length+' 位教师</span></div>'+teacherAddCardHtml()
+    return teacherAddCardHtml()
+      +(isRoster?'':'<div class="aprd-toolbar"><div class="aprd-toolbar-main">'+workspaceTools(type,result)+'</div></div>')
       +(result?'<p class="aprd-result-state" role="status">已确认结果 · '+esc(date)+' · '+(period===0?'全天':'第'+period+'节')+'</p>':'')+summaryStrip
       +'<div class="aprd-table-wrap"><table><thead><tr>'+columns.map(column=>'<th>'+column+'</th>').join('')
-      +'</tr></thead><tbody>'+(rows||'<tr><td colspan="'+columns.length+'" class="aprd-empty">'+(result?'当前没有符合条件的确认记录':'当前筛选下暂无在岗教师')+'</td></tr>')+'</tbody></table></div>';
+      +'</tr></thead><tbody>'+(rows||'<tr><td colspan="'+columns.length+'" class="aprd-empty">'+(result?'当前没有符合条件的确认记录':'当前筛选下暂无教师')+'</td></tr>')+'</tbody></table></div>';
   };
   const leaveHtml = () => {
     const scope = leaveRecords.filter(record=>!record.grade||record.grade===grade);
-    const shown=scope.filter(x=>(!search||(x.name+' '+x.subject).includes(search))&&(!subject||x.subject===subject));
-    /* 请假表按科目筛选时同样要能看到「这个科目有多少老师」，人数取花名册而不是请假条数。 */
-    const matchedTeachers=teachers.filter(t=>(!subject||String(t.subject||'').trim()===subject)&&(!search||(t.name+' '+t.subject).includes(search)));
-    const dayChip = '<span class="aprd-filter-count">当前筛：'+esc(subject||'全部学科')+' · '+matchedTeachers.length+' 位教师 / '+shown.length+' 条请假</span>';
-    return '<div class="aprd-toolbar"><div class="aprd-toolbar-main">'+teacherFiltersHtml()+'<button class="primary" data-add-leave>新增请假</button>'+exportMenuHtml(teachers.length)+workspaceTools('leave',shownResult('leave'))+'</div>'+dayChip+'</div>'
+    const shown=scope.filter(matchesLeave);
+    return '<div class="aprd-toolbar"><div class="aprd-toolbar-main">'+workspaceTools('leave',shownResult('leave'))+'</div></div>'
       +'<div class="aprd-table-wrap"><table><thead><tr>'+ATTENDANCE_COLUMNS.leave.map(c=>'<th>'+c+'</th>').join('')+'<th>操作</th></tr></thead><tbody>'+shown.map((x)=>'<tr><td>'+esc(x.name)+'</td><td>'+esc(x.subject)+'</td><td>'+esc(x.type)+'</td><td>'+esc(x.start_date)+'</td><td>'+esc(x.end_date)+'</td><td>'+esc(formatLeaveDuration(x))+'</td><td><input type="text" class="aprd-note-input" data-leave-note="'+esc(x.id)+'" value="'+escAttr(x.remark||'')+'" placeholder="备注" aria-label="'+escAttr(x.name+' 备注')+'"></td><td><button data-edit-leave="'+esc(x.id)+'">编辑</button> <button data-delete-leave="'+esc(x.id)+'">删除</button></td></tr>').join('')+'</tbody></table></div>';
   };
   const summaryHtml = () => {
     const filteredTeachers=visibleTeachers();
-    const filteredLeaves=leaveRecords.filter(item=>(!subject||item.subject===subject)&&(!search||((item.name||item.teacher||'')+' '+(item.subject||'')).toLowerCase().includes(search.toLowerCase())));
+    const filteredLeaves=leaveRecords.filter(item=>(!item.grade||item.grade===grade)&&matchesLeave(item));
     const s=calculateDailySummary({teachers:filteredTeachers,seatRows:details.seat?.rows||[],classRows:details.class?.rows||[],researchRows:details.research?.rows||[],leaveRecords:filteredLeaves,date});
     const kpis=[['应到教师',s.expectedTeachers+'人'],['坐班次数',s.seatPresent],['上课次数',s.classes],['听课人次',s.listens],['请假人数',s.leavePeople+'人']];
-    return '<div class="aprd-toolbar"><div class="aprd-toolbar-main">'+teacherFiltersHtml()+exportMenuHtml(teachers.length)+'</div></div><div class="aprd-kpis">'+kpis.map(([a,b],i)=>'<div class="aprd-kpi"><span>'+a+'</span><b style="'+''+'">'+b+'</b></div>').join('')+'</div>'
+    return '<div class="aprd-kpis">'+kpis.map(([a,b],i)=>'<div class="aprd-kpi"><span>'+a+'</span><b style="'+''+'">'+b+'</b></div>').join('')+'</div>'
       +'<div class="aprd-table-wrap"><table><thead><tr>'+ATTENDANCE_COLUMNS.summary.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+s.rows.map(r=>'<tr><td>'+r.serial+'</td><td>'+esc(r.name)+'</td><td>'+esc(r.subject)+'</td><td>'+r.seatPresent+'</td><td>'+r.classes+'</td><td>'+r.listens+'</td><td>'+r.research+'</td><td>'+esc(formatLeaveDuration({days:r.leaveDays,hours:r.leaveHours}))+'</td><td>'+esc(r.overall)+'</td></tr>').join('')+'</tbody></table></div>';
   };
   const renderPage = () => {
     const content = tab==='summary'?summaryHtml():tab==='leave'&&showLeaveRecords?leaveHtml():rosterHtml(tab);
     const periodRange = resolvePeriodRange(period);
-    root.innerHTML='<div class="attendance-prd">'
-      +'<header class="aprd-head"><div class="aprd-head-title"><h2>考勤管理</h2><p>按年级独立管理坐班、教研与上课记录；完成后人工确认生效</p></div>'
+    const isRoster=tab==='roster';
+    const isLeaveDetail=tab==='leave' && showLeaveRecords;
+    const title=TABS.find(([id])=>tab===id)[1];
+    const departments=[...new Set(rosterTeachers.map(deptOf))].sort((a,b)=>a.localeCompare(b,'zh-CN'));
+    const options=(values,selected)=>values.map(([value,label])=>'<option value="'+esc(value)+'"'
+      +(value===selected?' selected':'')+'>'+esc(label)+'</option>').join('');
+    const exportCount=isRoster ? rosterScope().filter(matchesDepartment).length : teachers.length;
+    root.innerHTML='<div class="attendance-prd aprd-unified">'
+      +'<header class="aprd-head"><div class="aprd-head-title"><h2>考勤管理</h2><p>各类考勤表共用一份教师花名册</p></div>'
       +'<span class="aprd-live"><i></i>实时</span></header>'
-      +'<div class="aprd-grade">'+grades.map(g=>'<button data-grade-tab="'+esc(g)+'" class="'+(g===grade?'on':'')+'">'+esc(g)+'</button>').join('')+'</div>'
+      +'<div class="aprd-body"><section class="aprd-controls" aria-label="考勤操作与范围">'
+      +'<div class="aprd-topbar aprd-toolbar-main"><form class="aprd-search-form" id="aprd-search-form">'
+      +'<input type="search" id="aprd-search" aria-label="搜索姓名、学科或部门" placeholder="搜索姓名 / 学科 / 部门" value="'+esc(search)+'">'
+      +'<button type="submit" class="primary">搜索</button></form>'
+      +'<button type="button" class="aprd-op aprd-voice" data-workspace-voice>'+icon('speak',15)+'语音速记</button>'
+      +'<div class="aprd-top-actions">'
+      +(tab==='summary'?'':isLeaveDetail?'<button type="button" class="primary" data-add-leave>＋ 新增请假</button>'
+        :'<button type="button" class="primary aprd-add-btn" data-add>'+(showAddTeacher?'收起表单':'＋ 新建')+'</button>'
+          +'<button type="button" class="aprd-op" data-roster-import>导入</button>')
+      +exportMenuHtml(exportCount)+'</div></div>'
+      +'<div class="aprd-scope">'
+      +'<label>部门 <select id="aprd-department">'+options([['','全部部门'],...departments.map(d=>[d,d])],department)+'</select></label>'
+      +'<label>年级 <select id="aprd-grade">'+options([...(isRoster?[['','全部年级']]:[]),...grades.map(g=>[g,g])],isRoster&&allGrades?'':grade)+'</select></label>'
+      +'<label>表的类型 <select id="aprd-table-type">'+options(TABS,tab)+'</select></label></div></section>'
+      +'<section class="aprd-panel'+(isRoster?' aprd-roster-panel':'')+'" aria-labelledby="aprd-table-title"><h3 id="aprd-table-title">'+title+'</h3>'
       +'<div class="aprd-filter"><div class="aprd-filter-fields">'
-      +'<label>日期 <input type="date" id="aprd-date" value="'+date+'"></label>'
-      +'<label>节次 <select id="aprd-period"><option value="0" '+(period===0?'selected':'')+'>全天</option>'+DEFAULT_PERIODS.map(p=>'<option value="'+p.no+'" '+(p.no===period?'selected':'')+'>'+p.label+'</option>').join('')+'</select></label>'
-      +'<label>时段 <span class="aprd-time-range"><input type="time" id="aprd-start" value="'+periodRange[0]+'"><span class="aprd-time-sep">—</span><input type="time" id="aprd-end" value="'+periodRange[1]+'"></span></label>'
-      +'</div></div>'
-      +'<section class="aprd-card"><nav class="aprd-tabs">'+TABS.map(([id,label])=>'<button data-tab="'+id+'" class="'+(tab===id?'on':'')+'">'+label+'</button>').join('')+'</nav>'
-      +'<div class="aprd-panel">'+content+'</div></section></div>';
+      +'<label>时间 <input type="date" id="aprd-date" value="'+date+'"></label>'
+      +'<label>节次 <select id="aprd-period">'+options([['0','全天'],...DEFAULT_PERIODS.map(p=>[String(p.no),p.label])],String(period))+'</select></label>'
+      +'<div class="aprd-time-range" role="group" aria-label="时段"><span>时段</span><input type="time" aria-label="开始时间" id="aprd-start" value="'+periodRange[0]+'"><span class="aprd-time-sep">—</span><input type="time" aria-label="结束时间" id="aprd-end" value="'+periodRange[1]+'"></div>'
+      +subjectFilterHtml()+'</div><div class="aprd-filter-actions">'
+      +(WORKSHEET_KEYS[tab]?'<button type="button" class="primary" data-generate'+(grade?'':' disabled')+'>确认生成</button>'
+        :'<button type="button" class="primary" data-apply-filters>✓ 确定</button>')
+      +'<button type="button" data-reset-filters>↺ 重置</button></div></div>'
+      +content+'</section>'
+      +'<footer class="aprd-maintenance">'+(isRoster?'<button type="button" data-subject-manage>学科管理</button>':'')
+      +'<a href="#/work/attendance/maintenance">年级与数据维护</a></footer></div></div>';
     const generateToggle = root.querySelector('[data-generate-toggle]');
     const generateMenu = root.querySelector('[data-generate-menu]');
     if(generateToggle)generateToggle.onclick = () => { generateMenu.hidden = !generateMenu.hidden; };
@@ -1584,15 +1620,49 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
         if (item.classList) item.classList.toggle('on', item === button);
       });
     });
-    root.querySelectorAll('[data-tab]').forEach(b=>b.onclick=async()=>{
-      if(generating || !await flushBeforeSwitch())return;
-      tab=b.dataset.tab;showLeaveRecords=false;
-      if(GENERATE_LABELS[tab])generateType=tab;
-      search='';subject='';paint();
-    });
-    root.querySelectorAll('[data-grade-tab]').forEach(b=>b.onclick=async()=>{if(generating||!await flushBeforeSwitch())return;grade=b.dataset.gradeTab;subject='';showLeaveRecords=false;await load();});
-    root.querySelector('#aprd-date').onchange=async e=>{if(generating||!await flushBeforeSwitch()){e.target.value=date;return;}date=e.target.value;await load();};
-    root.querySelector('#aprd-period').onchange=async e=>{if(generating||!await flushBeforeSwitch()){e.target.value=String(period);return;}period=Number(e.target.value);paint();};
+    const changeScope = async (control, action) => {
+      if(busy || generating || !await flushBeforeSwitch() || busy || generating)return;
+      if(control && root.querySelector('#'+control.id)!==control)return;
+      await action();
+    };
+    root.querySelector('#aprd-table-type').onchange=async e=>{
+      const target=e.target.value;
+      e.target.value=tab;
+      await changeScope(e.target,()=>{
+        tab=target;showLeaveRecords=false;showAddTeacher=false;
+        if(GENERATE_LABELS[tab])generateType=tab;
+        paint();
+      });
+    };
+    root.querySelector('#aprd-grade').onchange=async e=>{
+      const target=e.target.value;
+      e.target.value=isRoster&&allGrades?'':grade;
+      await changeScope(e.target,async()=>{
+        allGrades=!target;
+        subject='';showLeaveRecords=false;showAddTeacher=false;
+        if(target && target!==grade){grade=target;await load();}
+        else paint();
+      });
+    };
+    root.querySelector('#aprd-department').onchange=e=>{department=e.target.value;subject='';paint();};
+    root.querySelector('#aprd-date').onchange=async e=>{
+      const target=e.target.value;
+      e.target.value=date;
+      if(target)await changeScope(e.target,async()=>{date=target;await load();});
+    };
+    root.querySelector('#aprd-period').onchange=async e=>{
+      const target=Number(e.target.value);
+      e.target.value=String(period);
+      await changeScope(e.target,()=>{period=target;paint();});
+    };
+    root.querySelector('[data-apply-filters]')?.addEventListener('click',()=>changeScope(null,load));
+    root.querySelector('[data-reset-filters]')?.addEventListener('click',()=>changeScope(null,async()=>{
+      const today=TODAY();
+      delete periodTimeEdits[[date,currentScheduleType(),grade,period].join('|')];
+      search='';subject='';period=0;
+      if(date!==today){date=today;await load();}
+      else paint();
+    }));
     const rememberPeriodTime = () => {
       const start=root.querySelector('#aprd-start')?.value||'';
       const end=root.querySelector('#aprd-end')?.value||'';
@@ -1603,7 +1673,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     root.querySelector('#aprd-end')?.addEventListener('change',rememberPeriodTime);
     root.querySelector('[data-generate]')?.addEventListener('click',async()=>{
       const button=root.querySelector('[data-generate]');
-      if(generating)return;
+      if(generating||!grade)return;
       const type=generateType;
       const label=button.textContent;
       generating=true;button.disabled=true;button.textContent='生成中…';
@@ -1615,26 +1685,37 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       finally{generating=false;if(button.isConnected){button.disabled=false;button.textContent=label;}}
     });
     root.querySelector('[data-workspace-voice]')?.addEventListener('click',()=>{
-      const type=tab;
+      if(tab==='roster' && allGrades && grades.length>1){
+        toast('请先选择语音登记所属的年级','warn');
+        root.querySelector('#aprd-grade').focus();
+        return;
+      }
+      const startingTab=tab;
+      const type=WORKSHEET_KEYS[tab] ? tab : 'seat';
       const selectedPeriod=period,selectedDate=date,selectedGrade=grade;
       const cols=[{key:'class',label:'上课',type:'check'},{key:'sit',label:'坐班',type:'check'},{key:'listen',label:'听课',type:'check'},{key:'research',label:'教研',type:'check'}];
-      voiceSheet({rows:teachers.map(t=>({teacher:t.name,subject:t.subject})),cols,onApply:items=>{
-        if(generating||tab!==type||period!==selectedPeriod||date!==selectedDate||grade!==selectedGrade){toast('日期、年级或节次已切换，请重新语音登记','warn');return;}
+      voiceSheet({rows:visibleTeachers().map(t=>({teacher:t.name,subject:t.subject})),cols,onApply:items=>{
+        if(generating||tab!==startingTab||period!==selectedPeriod||date!==selectedDate||grade!==selectedGrade){toast('日期、年级或节次已切换，请重新语音登记','warn');return;}
         let count=0;
         for(const item of items){
-          const matches=teachers.filter(t=>t.name===item.name&&(!item.subject||t.subject===item.subject));
+          const matches=visibleTeachers().filter(t=>t.name===item.name&&(!item.subject||t.subject===item.subject));
           if(matches.length!==1)continue;
           const teacher=matches[0],key=item.leave?'leave':item.absent?({seat:'sit',class:'class',research:'research',leave:'sit'}[type]):item.statusKey;
           if(!['leave','class','sit','listen','research'].includes(key))continue;
           updateDraft(teacher,key,item.leave?(item.leaveType||'事假'):item.absent?'n':'y');count++;
         }
         if(!count){toast('没有可登记的语音记录','warn');return;}
-        tab=type;showLeaveRecords=false;draftViews.add(draftKey(type));
+        tab=type;generateType=type;showLeaveRecords=false;showAddTeacher=false;draftViews.add(draftKey(type));
         paint();toast('已应用 '+count+' 条语音记录'+(count<items.length?'，未匹配或同名记录请核对':''),'ok',5000);
         scheduleAutoSave('seat');
       }});
     });
     const searchInput = root.querySelector('#aprd-search');
+    root.querySelector('#aprd-search-form')?.addEventListener('submit', event=>{
+      event.preventDefault();
+      if(isComposingSearch)return;
+      search=searchInput.value;paint();
+    });
     const restoreSearchFocus = target => {
       const position = target.selectionStart ?? target.value.length;
       paint();
@@ -1740,6 +1821,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
         const updated=await api.get('/teachers',{grade,active:'all'});
         const created=(updated.list||[]).find(item=>item.name===name&&item.subject===subjectName);
         if(created)await setTeacherMeta(created,{department});
+        showAddTeacher=false;
         toast('教师已新增','ok');
         await load();
       }catch(error){
@@ -1768,15 +1850,17 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     });
     watermarkInput?.addEventListener('input',()=>{watermarkText=watermarkInput.value;});
     root.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>{
-      const t=teachers.find(x=>String(x.id)===b.dataset.edit);if(!t)return;
+      const t=rosterTeachers.find(x=>String(x.id)===b.dataset.edit);if(!t)return;
       /* 候选统一用下拉：与新增教师一致，避免浏览器自带候选浮层各弹各的。 */
       const subjectOptions=[...new Set([...teacherSubjects(),String(t.subject||'').trim()].filter(Boolean))];
       const gradeOptions=[...new Set([...grades,String(t.grade||grade).trim()].filter(Boolean))];
-      openEditor('编辑教师',[{key:'name',label:'姓名',required:true},{key:'subject',label:'学科',type:'select',required:true,options:subjectOptions.map(value=>({value,label:value}))},{key:'grade',label:'归属年级',type:'select',required:true,options:gradeOptions.map(value=>({value,label:value}))},{key:'department',label:'归属部门'},{key:'remark',label:'备注'}],{name:t.name,subject:t.subject,grade:t.grade||grade,department:deptOf(t),remark:noteOf(t)},async d=>{
+      openEditor('编辑教师',[{key:'name',label:'姓名',required:true},{key:'subject',label:'学科',type:'select',required:true,options:subjectOptions.map(value=>({value,label:value}))},{key:'grade',label:'归属年级',type:'select',required:true,options:gradeOptions.map(value=>({value,label:value}))},{key:'department',label:'归属部门'},{key:'employmentStatus',label:'在职状态',type:'select',options:['在职','休假','离职'].map(value=>({value,label:value}))},{key:'remark',label:'备注'}],{employmentStatus:employmentOf(t),name:t.name,subject:t.subject,grade:t.grade||grade,department:deptOf(t),remark:noteOf(t)},async d=>{
         const target=String(d.grade||'').trim();if(!target||target.length>12)throw new Error('归属年级必须为1至12字');
-        await api.patch('/teachers/'+t.id,{name:d.name,subject:d.subject,grade:target});
+        await api.patch('/teachers/'+t.id,{name:d.name,subject:d.subject,grade:target,active:d.employmentStatus!=='离职'});
         if(!grades.includes(target))await api.post('/grades',{name:target});
-        await setTeacherMeta(t,{department:d.department,remark:d.remark});grade=target;await load();
+        await setTeacherMeta(t,{department:d.department,remark:d.remark,employmentStatus:d.employmentStatus});
+        if(!allGrades)grade=target;
+        await load();
       });
     });
     root.querySelectorAll('[data-disable]').forEach(b=>b.onclick=async()=>{if(await confirmDialog('删除该教师？历史考勤记录将保留，教师可从回收站恢复。')){try{await api.del('/teachers/'+b.dataset.disable);await load();}catch(error){toast(error.message||'删除失败','err');}}});
@@ -1796,7 +1880,7 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
     });
     /* 备注列行内输入：花名册写教师级备注，请假表写请假记录备注（用户 11-15 要求）。 */
     root.querySelectorAll('[data-roster-note]').forEach(input=>input.addEventListener('change',async()=>{
-      const teacher=teachers.find(item=>String(item.id)===input.dataset.rosterNote);
+      const teacher=rosterTeachers.find(item=>String(item.id)===input.dataset.rosterNote);
       if(!teacher)return;
       try{await setTeacherMeta(teacher,{remark:String(input.value??'').trim()});}
       catch(error){toast(error.message||'备注保存失败','err');}

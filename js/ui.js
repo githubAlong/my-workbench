@@ -780,12 +780,15 @@ function authPassword() {
     say('');
     btn.disabled = true; btn.textContent = isReg ? '注册中…' : '登录中…';
 
+    let cloudAuthed = false;
     try {
       const cloud = await import('./cloud.js');
+      cloud.reclaimStorageSpace?.();
       const session = isReg
         ? await cloud.signUpPhone(account, pwd)
         : await cloud.loginPhone(account, pwd);
       if (!session?.uid) throw new Error('Supabase 未返回有效账号，请检查账号密码认证配置');
+      cloudAuthed = true;
       setActiveAccount(session.uid);
       if (location.hash.includes('#import=')) {
         try {
@@ -795,20 +798,38 @@ function authPassword() {
           toast(e.message || '导入链接处理失败', 'err', 6000);
         }
       }
-      const local = await api.post('/auth/login-cloud', {
-        account,
-        phone: session.phone || cloud.normalizePhone(account),
-        uid: session.uid,
-        email: session.email || '',
-      }, { silent: true });
-      try { window.dispatchEvent(new Event('wb:auth-changed')); } catch { }
-      await done(local.user, isReg);
-    } catch (e) {
+      let localUser = null;
+      let storageTight = false;
       try {
-        const cloud = await import('./cloud.js');
-        await cloud.logout();
-      } catch { }
-      setActiveAccount('');
+        const local = await api.post('/auth/login-cloud', {
+          account,
+          phone: session.phone || cloud.normalizePhone(account),
+          uid: session.uid,
+          email: session.email || '',
+        }, { silent: true });
+        localUser = local?.user;
+      } catch (localErr) {
+        const errText = String(localErr?.message || localErr?.name || '');
+        if (/QuotaExceeded|storage.*(full|\u4e0d\u8db3)|[\u672c\u673a\u5b58\u50a8\u7a7a\u95f4]/i.test(errText)) {
+          storageTight = true;
+          localUser = {
+            id: 1,
+            phone: session.phone || cloud.normalizePhone(account),
+            nickname: '\u8001\u5e08' + account.slice(-4),
+            avatar: '', school: '', subject: '', title: '',
+            bindings: { phone: true, wechat: false, qq: false, workbuddy: false },
+            settings: {},
+          };
+        } else throw localErr;
+      }
+      try { window.dispatchEvent(new Event('wb:auth-changed')); } catch { }
+      await done(localUser, isReg);
+      if (storageTight) toast('\u6d4f\u89c8\u5668\u672c\u5730\u5b58\u50a8\u5df2\u63a5\u8fd1\u4e0a\u9650\uff0c\u5df2\u4e3a\u60a8\u4e34\u65f6\u767b\u5f55\u3002\u8bf7\u5c3d\u5feb\u5230\u201c\u6211\u7684 \u2192 \u6570\u636e\u5bfc\u51fa\u4e0e\u5907\u4efd\u201d\u5bfc\u51fa\u5907\u4efd\u5e76\u6e05\u7406\u7a7a\u95f4\u3002', 'warn', 8000);
+    } catch (e) {
+      if (!cloudAuthed) {
+        try { const cloud = await import('./cloud.js'); await cloud.logout(); } catch { }
+        setActiveAccount('');
+      }
       btn.disabled = false; btn.textContent = isReg ? '注册并登录' : '登录';
       let message = e.message || (isReg ? '注册失败，请稍后重试。' : '登录失败，请稍后重试。');
       if (isReg) {

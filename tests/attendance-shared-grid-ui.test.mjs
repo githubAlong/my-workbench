@@ -9,7 +9,7 @@ import * as timetablePeriods from '../js/timetable-periods.mjs';
 class Element {
   constructor(tag,attributes) {
     this.tag=tag; this.attributes=attributes; this.dataset={}; this.handlers={};
-    this.value=attributes.value||''; this.disabled='disabled' in attributes;
+    this.id=attributes.id||''; this.value=attributes.value||''; this.disabled='disabled' in attributes;
     for(const [key,value] of Object.entries(attributes)) if(key.startsWith('data-')) {
       this.dataset[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=value;
     }
@@ -124,16 +124,20 @@ async function setup({classRows=[],researchRows=[]}={}) {
   await render(root,{grade:'高一'});
   return {root,saved,calls,exportedGrids,toasts,patchCalls,reopen:()=>render(root,{grade:'高一'})};
 }
+const selectTable=(root,type)=>root.querySelector('#aprd-table-type').change(type);
 const control=(root,key,id='1')=>root.querySelectorAll('[data-grid-person]').find(element=>element.dataset.gridPerson===id&&element.dataset.gridKey===key);
 
 test('四张考勤表默认展示完整名册、相同列和导出后的操作',async()=>{
   const {root}=await setup();
+  assert.equal(root.querySelector('#aprd-table-type').value,'roster');
+  assert.deepEqual([...root.innerHTML.matchAll(/<option value="(roster|seat|class|research|leave|summary)"/g)].map(match=>match[1]),
+    ['roster','seat','class','research','leave','summary']);
   const headers=()=>[...root.innerHTML.matchAll(/<th>(.*?)<\/th>/g)].map(match=>match[1]);
   const names=()=>[...root.innerHTML.matchAll(/<td><b>(.*?)<\/b><\/td>/g)].map(match=>match[1]);
   const expected=['序号','归属部门','归属年级','姓名','学科','坐班','上课','听课','教研','请假','备注','操作'];
-  const actions=['data-roster-export-toggle','data-generate','data-workspace-voice','data-subject-manage','data-workspace-edit'];
+  const actions=['data-workspace-voice','data-roster-export-toggle','data-generate','data-subject-manage','data-workspace-edit'];
   for(const type of ['seat','class','research','leave']){
-    await root.querySelector('[data-tab="'+type+'"]').click();
+    await selectTable(root,type);
     assert.deepEqual(headers(),expected);
     assert.deepEqual(names(),['李老师','王老师']);
     assert.equal(root.querySelectorAll('[data-grid-person]').length,12);
@@ -141,17 +145,18 @@ test('四张考勤表默认展示完整名册、相同列和导出后的操作',
     const positions=actions.map(action=>root.elements.indexOf(root.querySelector('['+action+']')));
     assert.ok(positions.every((position,index)=>position>=0&&(!index||position>positions[index-1])));
   }
-  await root.querySelector('[data-tab="roster"]').click();
-  assert.deepEqual(headers(),['序号','归属部门','归属年级','姓名','学科','备注','操作']);
+  await selectTable(root,'roster');
+  assert.deepEqual(headers(),['序号','归属部门','归属年级','姓名','学科','在职状态','备注','操作']);
   assert.equal(root.querySelectorAll('[data-grid-person]').length,0);
 });
 
 test('四张登记表共享已填写数据，自动保存保留全天及分节口径',async()=>{
   const {root,saved,calls}=await setup();
+  await selectTable(root,'seat');
   await root.querySelector('#aprd-period').change('6');
   await control(root,'sit').click();
   assert.equal(control(root,'remark').tag,'input');
-  await root.querySelector('[data-tab="class"]').click();
+  await selectTable(root,'class');
   assert.deepEqual(calls,['seat']);
   assert.equal(saved.class.rows.length,0);
   assert.equal(saved.research.rows.length,0);
@@ -168,7 +173,7 @@ test('全天工作表展示已有的分节上课和教研记录',async()=>{
     researchRows:[{teacher:'数学',subject:'数学',data:{__research:{period_time:'第7节',attendees:['王老师']}}}],
   });
   for(const type of ['seat','class','research','leave']){
-    await root.querySelector('[data-tab="'+type+'"]').click();
+    await selectTable(root,type);
     assert.match(control(root,'class').attributes.class,/ y$/);
     assert.equal(control(root,'remark').value,'已登记上课');
     assert.match(control(root,'research','2').attributes.class,/ y$/);
@@ -177,19 +182,21 @@ test('全天工作表展示已有的分节上课和教研记录',async()=>{
 
 test('确认生成只切换目标表，允许生成并保留空的确认结果',async()=>{
   const {root,saved,toasts}=await setup();
+  await selectTable(root,'seat');
   await root.querySelector('[data-generate-type="leave"]').click();
   await root.querySelector('[data-generate]').click();
-  assert.match(root.querySelector('[data-tab="leave"]').attributes.class,/on/);
+  assert.equal(root.querySelector('#aprd-table-type').value,'leave');
   assert.match(root.innerHTML,/已确认结果/);
   assert.deepEqual(saved.seat.meta.workspace_results.leave[0].rows,[]);
   assert.ok(toasts.some(item=>/请假表已确认生成/.test(item.message)));
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   assert.equal(root.querySelectorAll('[data-grid-person]').length,12);
 });
 
 test('确认结果按节次保存，删除一条结果不会删除登记或教师',async()=>{
   const {root,saved,reopen}=await setup();
-  const select=tab=>root.querySelector('[data-tab="'+tab+'"]').click();
+  await selectTable(root,'seat');
+  const select=tab=>selectTable(root,tab);
   await root.querySelector('#aprd-period').change('6');
   await control(root,'class').click();
   await control(root,'sit','2').click();
@@ -200,6 +207,7 @@ test('确认结果按节次保存，删除一条结果不会删除登记或教�
   assert.equal(saved.seat.confirm_state,'confirmed');
   assert.equal(saved.seat.meta.workspace_results.seat[6].rows.length,2);
   await reopen();
+  await selectTable(root,'seat');
   await root.querySelector('#aprd-period').change('6');
   assert.match(root.innerHTML,/已确认结果/);
   await root.querySelector('[data-delete-work-record="1"]').click();
@@ -213,7 +221,8 @@ test('确认结果按节次保存，删除一条结果不会删除登记或教�
 
 test('请假登记即时显示，确认后同步明细且重新确认不会重复',async()=>{
   const {root}=await setup();
-  const select=tab=>root.querySelector('[data-tab="'+tab+'"]').click();
+  await selectTable(root,'seat');
+  const select=tab=>selectTable(root,tab);
   const details=()=>root.querySelector('[data-leave-records]').click();
   await root.querySelector('#aprd-period').change('6');
   await control(root,'leave').change('事假');
@@ -243,7 +252,7 @@ test('请假登记即时显示，确认后同步明细且重新确认不会重�
 test('表内登记的请假只作用在登记的那一节，不会被带到其他节次',async()=>{
   /* 用户 11-15 反馈：第 1 节登记的信息自动带到了第 8 节，每节课录入的内容应该各管各的。 */
   const {root}=await setup();
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   await root.querySelector('#aprd-period').change('1');
   await control(root,'leave').change('事假');
   await new Promise(resolve=>setTimeout(resolve,450));
@@ -256,7 +265,7 @@ test('换节次后连续自动保存，不会把自己的上一次写入判成�
   /* 用户 11-12 截图：单人单机也弹「云端：WB_ATTENDANCE_CONFLICT: 表头已被另一台设备修改」。
      根因是 PATCH 表头成功后没把新的 updated_at 写回本地缓存，下一次保存仍拿旧版本比对。 */
   const {root,saved,toasts,patchCalls}=await setup();
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   await root.querySelector('#aprd-period').change('2');
   await control(root,'sit').click();
   await new Promise(resolve=>setTimeout(resolve,450));
@@ -273,7 +282,7 @@ test('换节次后连续自动保存，不会把自己的上一次写入判成�
 
 test('明细行真被别的设备改过时仍会拦下，并给出中文提示而不是英文错误码',async()=>{
   const {root,saved,toasts}=await setup();
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   await control(root,'sit').click();
   await new Promise(resolve=>setTimeout(resolve,450));
   /* 模拟另一台设备已经改了这一行：版本号落后于云端 */
@@ -290,9 +299,10 @@ test('明细行真被别的设备改过时仍会拦下，并给出中文提示�
 
 test('切换节次和日期保留完整名册，不串用另一节次或日期的登记',async()=>{
   const {root,saved}=await setup();
+  await selectTable(root,'seat');
   await root.querySelector('#aprd-period').change('1');
   await control(root,'research').click();
-  await root.querySelector('[data-tab="research"]').click();
+  await selectTable(root,'research');
   assert.match(control(root,'research').attributes.class,/ y$/);
   await root.querySelector('#aprd-period').change('2');
   assert.equal(root.querySelectorAll('[data-grid-person]').length,12);
@@ -307,7 +317,7 @@ test('切换节次和日期保留完整名册，不串用另一节次或日期�
 
 test('教师搜索支持中文输入法组合输入，组合期间不重绘，选字完成后再筛选',async()=>{
   const {root}=await setup();
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   const input=root.querySelector('#aprd-search');
   const htmlBefore=root.innerHTML;
   await input.composition('compositionstart');
@@ -323,7 +333,7 @@ test('教师搜索支持中文输入法组合输入，组合期间不重绘，�
 test('工作表导出和生成操作针对当前页签，导出的列及勾选与页面一致',async()=>{
   const {root,exportedGrids}=await setup();
   /* 草稿共用所有列，确认生成上课表后导出的是上课与听课结果。 */
-  await root.querySelector('[data-tab="seat"]').click();
+  await selectTable(root,'seat');
   await control(root,'class').click();
   await control(root,'listen','2').click();
   /* 「生成班表」改下拉菜单（11-15 设计稿）：先选上课表，确认生成按它走 */

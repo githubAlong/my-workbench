@@ -140,16 +140,9 @@ registerView(async function work(main, { tab, third }) {
   }
   if (t === 'timetable') { headEl.remove(); return renderMyTimetable(body); }
   if (t === 'attendance') {
-    /* 考勤管理两级入口：
-       没有年级参数时恢复原有年级总览；选择年级后进入当前考勤工作台。
-       中文年级名需要解码，URL 形如 #/work/attendance/高一。 */
-    const grade = third ? decodeURIComponent(third) : '';
-    if (!grade) {
-      headEl.remove();
-      return renderAttendance(body);
-    }
-    /* 工作台自己渲染标题、说明与实时状态，外层页头必须移除，否则同一标题会出现两次 */
     headEl.remove();
+    if (third === 'maintenance') return renderAttendance(body);
+    const grade = third ? decodeURIComponent(third) : '';
     return renderAttendancePRD(body, { grade });
   }
   if (t === 'invigilation') return renderInvigilation(body);
