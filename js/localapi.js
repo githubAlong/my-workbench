@@ -1618,6 +1618,17 @@ on('POST', '/auth/login-cloud', async ({ body }) => {
 
   /* 已经用过别的账号：不再改账号名，避免把本机历史数据挂到新人头上 */
   if (!u.account) {
+    /* 首次切换到云端账号时，优先恢复同账号的旧本机资料。
+       账号库现在按 Supabase UID 隔离，旧版资料仍留在 legacy 库；只在账号标识完全一致时迁移资料，避免把别人的昵称/学校带给新账号。 */
+    try {
+      const legacy = JSON.parse(localStorage.getItem(LEGACY_DB_KEY) || 'null');
+      const legacyUser = legacy?.meta?.user;
+      if (legacyUser?.account === acct && legacyUser.nickname && legacyUser.nickname !== '老师') {
+        for (const key of ['nickname', 'avatar', 'gender', 'contact_phone', 'email', 'school', 'subject', 'title', 'grade_group', 'settings']) {
+          if (legacyUser[key] !== undefined) u[key] = legacyUser[key];
+        }
+      }
+    } catch { }
     u.account = acct;
     /* 【以前这里写的是 u.pwd = ''，结果是"退出登录"变成单向门】
        云端登录之后本机没有密码摘要，用户在「我的」里点退出，
