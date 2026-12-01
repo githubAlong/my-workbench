@@ -1588,6 +1588,14 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       +(value===selected?' selected':'')+'>'+esc(label)+'</option>').join('');
     const exportCount=isRoster ? rosterScope().filter(matchesTeacherFilter).length : visibleTeachers().length;
     const topWorkspaceTools = tab==='seat' ? workspaceTools('seat',shownResult('seat')) : '';
+    const filterHtml = '<div class="aprd-filter aprd-top-filter"><div class="aprd-filter-fields">'
+      +'<label>时间 <input type="date" id="aprd-date" value="'+date+'"></label>'
+      +'<label>节次 <select id="aprd-period">'+options([['0','全天'],...DEFAULT_PERIODS.map(p=>[String(p.no),p.label])],String(period))+'</select></label>'
+      +'<div class="aprd-time-range" role="group" aria-label="时段"><span>时段</span><input type="time" aria-label="开始时间" id="aprd-start" value="'+periodRange[0]+'"><span class="aprd-time-sep">—</span><input type="time" aria-label="结束时间" id="aprd-end" value="'+periodRange[1]+'"></div>'
+      +subjectFilterHtml()+'</div><div class="aprd-filter-actions">'
+      +(WORKSHEET_KEYS[tab] && (tab!=='seat' || seatEditing)?'<button type="button" class="primary" data-generate'+(grade?'':' disabled')+'>确认生成</button>'
+        :'<button type="button" class="primary" data-apply-filters>✓ 确定</button>')
+      +'<button type="button" data-reset-filters>↺ 重置</button></div></div>';
     root.innerHTML='<div class="attendance-prd aprd-unified">'
       +'<header class="aprd-head"><div class="aprd-head-title"><h2>考勤管理</h2><p>各类考勤表共用一份教师花名册</p></div>'
       +'<span class="aprd-live"><i></i>实时</span></header>'
@@ -1606,17 +1614,10 @@ export async function renderAttendancePRD(root, { grade: initialGrade = '' } = {
       +'<label>部门 <select id="aprd-department">'+options([['','全部部门'],...departments.map(d=>[d,d])],department)+'</select></label>'
       +'<label>年级 <select id="aprd-grade">'+options([...(isRoster?[['','全部年级']]:[]),...grades.map(g=>[g,g])],isRoster&&allGrades?'':grade)+'</select></label>'
        +'<label>在职状态 <select id="aprd-employment">'+options([['','全部状态'],...employmentOptions.map(s=>[s,s])],employment)+'</select></label>'
-       +'<label>表的类型 <select id="aprd-table-type">'+options(TABS,tab)+'</select></label></div></section>'
+       +'<label>表的类型 <select id="aprd-table-type">'+options(TABS,tab)+'</select></label>'
+       +filterHtml+'</section>'
       +'<section class="aprd-panel'+(isRoster?' aprd-roster-panel':'')+'" aria-labelledby="aprd-table-title"><h3 id="aprd-table-title">'+title+'</h3>'
-      +'<div class="aprd-filter"><div class="aprd-filter-fields">'
-      +'<label>时间 <input type="date" id="aprd-date" value="'+date+'"></label>'
-      +'<label>节次 <select id="aprd-period">'+options([['0','全天'],...DEFAULT_PERIODS.map(p=>[String(p.no),p.label])],String(period))+'</select></label>'
-      +'<div class="aprd-time-range" role="group" aria-label="时段"><span>时段</span><input type="time" aria-label="开始时间" id="aprd-start" value="'+periodRange[0]+'"><span class="aprd-time-sep">—</span><input type="time" aria-label="结束时间" id="aprd-end" value="'+periodRange[1]+'"></div>'
-      +subjectFilterHtml()+'</div><div class="aprd-filter-actions">'
-      +(WORKSHEET_KEYS[tab] && (tab!=='seat' || seatEditing)?'<button type="button" class="primary" data-generate'+(grade?'':' disabled')+'>确认生成</button>'
-        :'<button type="button" class="primary" data-apply-filters>✓ 确定</button>')
-      +'<button type="button" data-reset-filters>↺ 重置</button></div></div>'
-      +content+'</section>'
+       +content+'</section>'
       +'<footer class="aprd-maintenance">'+(isRoster?'<button type="button" data-subject-manage>学科管理</button>':'')
       +'<a href="#/work/attendance/maintenance">年级与数据维护</a></footer></div></div>';
     const generateToggle = root.querySelector('[data-generate-toggle]');
