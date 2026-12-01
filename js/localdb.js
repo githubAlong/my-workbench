@@ -117,12 +117,22 @@ export function save() {
     localStorage.setItem(DB_KEY, serialized);
     _diskRaw=serialized;_diskSnapshot=JSON.parse(serialized);
   } catch (e) {
-    /* 【不能再静默吞掉】
-       早先这里只 console.warn 就过去了：内存已经改了、界面提示「已保存」，
-       但磁盘一个字节都没写。用户刷新后改动全丢，还以为是程序 bug。
-       典型触发是上传头像/附件把 5MB 配额占满（dataURL 原文入库）。
-       现在广播一个事件，由 core.js 统一弹「本机存储空间不足」，让用户知道。 */
+    /* 配额已满时先清理可再生缓存和旧种子，再重试一次；登录不能因为旧缓存阻塞。 */
     console.warn('本地存储写入失败', e);
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+        const key = localStorage.key(i);
+        if (key && /backup|weather|seed/i.test(key)) localStorage.removeItem(key);
+      }
+      const current = JSON.parse(localStorage.getItem(DB_KEY) || 'null');
+      if (current?.meta?.seedFiles) {
+        delete current.meta.seedFiles;
+        localStorage.setItem(DB_KEY, JSON.stringify(current));
+      }
+      localStorage.setItem(DB_KEY, serialized);
+      _diskRaw = serialized; _diskSnapshot = JSON.parse(serialized);
+      return true;
+    } catch { }
     try { window.dispatchEvent(new CustomEvent('wb:storagefull', { detail: { error: String(e && e.name || e) } })); } catch { }
     return false;
   }
